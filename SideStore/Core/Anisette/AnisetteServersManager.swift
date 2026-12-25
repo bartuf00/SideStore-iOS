@@ -58,7 +58,8 @@ public actor AnisetteServersManager {
     public static let defaultInitialServers: [AnisetteServerItem] = [
         AnisetteServerItem(name: "SideStore (Windows ADI)", address: AppConstants.Anisette.Servers.defaultServerURL, isHidden: false),
         AnisetteServerItem(name: "Jkcoxson (Windows)", address: AppConstants.Anisette.Servers.secondaryServerURL, isHidden: false),
-        AnisetteServerItem(name: "SideStore (.io)", address: "https://ani.sidestore.io", isHidden: false)
+        AnisetteServerItem(name: "SideStore (.io)", address: "https://ani.sidestore.io", isHidden: false),
+        AnisetteServerItem(name: "iLoader (Mac ADI)", address: AppConstants.Anisette.Servers.tertiaryServerURL, isHidden: false)
     ]
 
     public func loadLocalServers() -> [AnisetteServerItem] {
