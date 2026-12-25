@@ -133,6 +133,114 @@ final class PairingFileManager: NSObject {
         }
         return nil
     }
+
+    nonisolated func migratePairingFilesIfNeeded() {
+        let fileManager = FileManager.default
+        let lockdownURL = fileManager.documentsDirectory.appendingPathComponent(AppConstants.Pairing.lockdownPairingFileName)
+        let remoteURL = fileManager.documentsDirectory.appendingPathComponent(AppConstants.Pairing.remotePairingFileName)
+        let legacyURL = fileManager.documentsDirectory.appendingPathComponent(AppConstants.Pairing.legacyPairingFileName)
+
+        guard fileManager.fileExists(atPath: legacyURL.path),
+              let content = try? String(contentsOf: legacyURL), !content.isEmpty else {
+            return
+        }
+
+        let remotePairing = try? parse(content: content, preferred: .rppairing)
+        let lockdownPairing = try? parse(content: content, preferred: .lockdown)
+        let existingRemotePairing = parsedPairingFile(at: remoteURL, for: .rppairing)
+        let existingLockdownPairing = parsedPairingFile(at: lockdownURL, for: .lockdown)
+
+        if let remotePairing, let existingRemotePairing,
+           !pairingFilesAreEquivalent(remotePairing, existingRemotePairing, for: .rppairing) {
+            debugLog("[PairingFileManager] Existing remote pairing file differs from the legacy file; preserving legacy file.")
+            return
+        }
+        if let lockdownPairing, let existingLockdownPairing,
+           !pairingFilesAreEquivalent(lockdownPairing, existingLockdownPairing, for: .lockdown) {
+            debugLog("[PairingFileManager] Existing lockdown pairing file differs from the legacy file; preserving legacy file.")
+            return
+        }
+
+        if let remotePairing {
+            if existingRemotePairing != nil {
+                debugLog("[PairingFileManager] Preserving existing valid remote pairing file at '\(remoteURL.path)'.")
+            } else {
+                guard writeAndVerifyPairingFile(remotePairing, to: remoteURL) else {
+                    debugLog("[PairingFileManager] Failed to migrate remote pairing file; preserving legacy file.")
+                    return
+                }
+                debugLog("[PairingFileManager] Migrated remote pairing file to '\(remoteURL.path)'.")
+            }
+        }
+        if let lockdownPairing {
+            if existingLockdownPairing != nil {
+                debugLog("[PairingFileManager] Preserving existing valid lockdown pairing file at '\(lockdownURL.path)'.")
+            } else {
+                guard writeAndVerifyPairingFile(lockdownPairing, to: lockdownURL) else {
+                    debugLog("[PairingFileManager] Failed to migrate lockdown pairing file; preserving legacy file.")
+                    return
+                }
+                debugLog("[PairingFileManager] Migrated lockdown pairing file to '\(lockdownURL.path)'.")
+            }
+        }
+
+        let migratedProtocol: PairingProtocol?
+        if #available(iOS 17.4, *), remotePairing != nil {
+            migratedProtocol = .rppairing
+        } else if lockdownPairing != nil {
+            migratedProtocol = .lockdown
+        } else {
+            migratedProtocol = nil
+        }
+        guard let migratedProtocol else {
+            debugLog("[PairingFileManager] The pairing file is either invalid or corrupted.")
+            return
+        }
+
+        persistedActiveProtocol = migratedProtocol
+        UserDefaults.standard.isPairingReset = false
+
+        do {
+            try fileManager.removeItem(at: legacyURL)
+            debugLog("[PairingFileManager] Removed legacy pairing file '\(legacyURL.path)'.")
+        } catch {
+            // The migrated destination remains usable; leave the legacy copy
+            // in place so a later boot can retry cleanup safely.
+            debugLog("[PairingFileManager] Failed to remove legacy pairing file; retaining it as a backup: \(error)")
+        }
+    }
+
+    private nonisolated func parsedPairingFile(at url: URL, for mode: PairingProtocol) -> (any PairingFile)? {
+        guard let content = try? String(contentsOf: url, encoding: .utf8), !content.isEmpty else {
+            return nil
+        }
+        return try? parse(content: content, preferred: mode)
+    }
+
+    private nonisolated func pairingFilesAreEquivalent(
+        _ legacyPairing: any PairingFile,
+        _ destinationPairing: any PairingFile,
+        for mode: PairingProtocol
+    ) -> Bool {
+        return legacyPairing.mode == mode
+            && destinationPairing.mode == mode
+            && legacyPairing.rawData == destinationPairing.rawData
+    }
+
+    private nonisolated func writeAndVerifyPairingFile(_ pairing: any PairingFile, to url: URL) -> Bool {
+        do {
+            try pairing.rawContent.write(to: url, atomically: true, encoding: .utf8)
+            let writtenContent = try String(contentsOf: url, encoding: .utf8)
+            guard writtenContent == pairing.rawContent else {
+                return false
+            }
+            _ = try parse(content: writtenContent, preferred: pairing.mode)
+            return true
+        } catch {
+            debugLog("[PairingFileManager] Failed to write or verify '\(url.path)': \(error)")
+            return false
+        }
+    }
     
     @discardableResult
     nonisolated func parse(content: String, preferred: PairingProtocol? = nil) throws -> any PairingFile {

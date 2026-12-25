@@ -64,6 +64,26 @@ public final class AuthManager: @unchecked Sendable {
         keepAnisetteHeaders: Bool = true,
         keepSideSignHeaders: Bool = true
     ) async {
+        do {
+            try await AnisetteProvider.withExclusiveOperation {
+                await self.performSignOut(
+                    keepCertificate: keepCertificate,
+                    keepAnisetteData: keepAnisetteData,
+                    keepAnisetteHeaders: keepAnisetteHeaders,
+                    keepSideSignHeaders: keepSideSignHeaders
+                )
+            }
+        } catch {
+            debugLog("[AuthManager] Failed to serialize sign-out: \(error)")
+        }
+    }
+
+    private func performSignOut(
+        keepCertificate: Bool,
+        keepAnisetteData: Bool,
+        keepAnisetteHeaders: Bool,
+        keepSideSignHeaders: Bool
+    ) async {
         self.session = nil
         self.team = nil
         if !keepCertificate {
@@ -98,23 +118,25 @@ public final class AuthManager: @unchecked Sendable {
     @discardableResult
     public func getAuthenticatedSession() async throws -> ALTAppleAPISession {
         return try await TaskChainCoalescer.shared.coalesce(key: "apple_auth_session") {
-            guard let adsid = self.adsid,                           // directory services id
-                  let xcodeToken = self.xcodeToken else             // xcode token
-            {
-                debugLog("[AuthManager] No stored tokens found.")
-                throw OperationError.notAuthenticated
+            try await AnisetteProvider.withExclusiveOperation {
+                guard let adsid = self.adsid,
+                      let xcodeToken = self.xcodeToken else
+                {
+                    debugLog("[AuthManager] No stored tokens found.")
+                    throw OperationError.notAuthenticated
+                }
+                let anisetteData = try await AnisetteProvider.fetch()
+                let xcodeVersion = await AnisetteConfigManager.shared.resolvedXcodeVersion()
+
+                let session = ALTAppleAPISession(
+                    dsid: adsid,
+                    authToken: xcodeToken,
+                    anisetteData: anisetteData,
+                    xcodeVersion: xcodeVersion
+                )
+                self.session = session
+                return session
             }
-            let anisetteData = try await AnisetteProvider.fetch()   // one time pass
-            let xcodeVersion = await AnisetteConfigManager.shared.resolvedXcodeVersion()
-            
-            let session = ALTAppleAPISession(
-                dsid: adsid,
-                authToken: xcodeToken,
-                anisetteData: anisetteData,
-                xcodeVersion: xcodeVersion
-            )
-            self.session = session
-            return session
         }
     }
 

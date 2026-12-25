@@ -37,6 +37,10 @@ public class DeveloperPortalProxy {
     
     public func fetchTeams(for account: ALTAccount) async throws -> [ALTTeam] {
         let session = try await self.getSession()
+        return try await self.fetchTeams(for: account, session: session)
+    }
+
+    public func fetchTeams(for account: ALTAccount, session: ALTAppleAPISession) async throws -> [ALTTeam] {
         return try await ALTAppleAPI.shared.fetchTeams(for: account, session: session)
     }
     

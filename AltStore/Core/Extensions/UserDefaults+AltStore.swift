@@ -51,7 +51,7 @@ public extension UserDefaults
     @objc var menuAnisetteURL: String {
         get {
             let val = self.string(forKey: #function) ?? ""
-            if val.isEmpty || val.contains("ani.sidestore.io") {
+            if val.isEmpty {
                 return AppConstants.Anisette.Servers.defaultServerURL
             }
             return val

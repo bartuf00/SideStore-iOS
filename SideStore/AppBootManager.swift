@@ -60,6 +60,7 @@ public final class AppBootManager {
 
         // 5. Fresh adi.pb so Apple issues a new Mac identity (asks for code once more)
         AnisetteConfigManager.shared.anisetteAdiBlob = nil
+        AnisetteDataManager.shared.clearCache()
 
         ud.set(true, forKey: key)
         debugLog("[AppBootManager] Applied SideInstaller 1.6.1 anisette migration (Mac path, ODA off, rotation off, SideStore New, adi.pb purged)")
@@ -172,6 +173,7 @@ public final class AppBootManager {
         async let minimuxerCheck: Void = {
             debugLog("[AppBootManager] performBootSequence(): Minimuxer check starting")
             defer { debugLog("[AppBootManager] performBootSequence(): Minimuxer check completed") }
+            PairingFileManager.shared.migratePairingFilesIfNeeded()
             guard let pf = PairingFileManager.shared.fetchPairingFile() else {
                 #if !targetEnvironment(simulator)
                 self.needsPairingPrompt = true

@@ -11,7 +11,7 @@ import Foundation
 import CoreData
 import SideSign
 
-struct SignInResult {
+struct SignInResult: Sendable {
     let team: ALTTeam
     let certificate: ALTCertificate?
     let session: ALTAppleAPISession
@@ -76,23 +76,25 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         }
         try await super.executePreconditionCheck(parentProgress: parentProgress)
 
-        do {
-            let authResult = try await self.startAuthentication { [weak self] progress in
-                self?.setProgress(progress)
+        return try await AnisetteProvider.withExclusiveOperation {
+            do {
+                let authResult = try await self.startAuthentication { [weak self] progress in
+                    self?.setProgress(progress)
+                }
+
+                try await self.finalizeAuthentication(result: .success(authResult))
+                self.setProgress(100)
+                return authResult
+            } catch {
+                self.debugLog("[SignInOperation] execute caught error during authentication: \(error). Cleaning up...")
+                if !AuthManager.shared.hasStoredPassword &&
+                   !AuthManager.shared.hasStoredXcodeToken
+                {
+                    await AuthManager.shared.signOut()
+                }
+                try? await self.finalizeAuthentication(result: .failure(error))
+                throw error
             }
-            
-            try await self.finalizeAuthentication(result: .success(authResult))
-            self.setProgress(100)
-            return authResult
-        } catch {
-            self.debugLog("[SignInOperation] execute caught error during authentication: \(error). Cleaning up...")
-            if !AuthManager.shared.hasStoredPassword &&
-               !AuthManager.shared.hasStoredXcodeToken
-            {
-                await AuthManager.shared.signOut()
-            }
-            try? await self.finalizeAuthentication(result: .failure(error))
-            throw error
         }
     }
     
@@ -126,7 +128,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         while true {
             let (appleID, password) = try await handler.credentials()
             if self.isCancelled { throw OperationError.cancelled }
-            
+
             do {
                 let (account, session) = try await self.signIn(appleID: appleID, password: password)
                 self.debugLog("[SignInOperation] authenticationLoop: signIn succeeded.")
@@ -137,8 +139,8 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
                 return (account, session)
             } catch {
                 self.debugLog("[SignInOperation] authenticationLoop: Attempt failed with error: \(error)")
-                // SideInstaller / PR#1660: purge Mac/desynced adi.pb on auth failures so next
-                // attempt provisions a fresh Windows identity matching client-info.
+                // Purge a desynchronized adi.pb on anisette/auth failures so the
+                // next attempt provisions a fresh identity matching client-info.
                 let errorString = "\(error)".lowercased()
                 if errorString.contains("-80045")
                     || errorString.contains("-45061")
@@ -150,8 +152,8 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
                     || errorString.contains("too many requests")
                     || errorString.contains("503")
                     || errorString.contains("this action cannot be completed") {
-                    self.debugLog("[SignInOperation] Auth failure — purging adi.pb for fresh Windows provisioning")
-                    AnisetteConfigManager.shared.anisetteAdiBlob = nil
+                    self.debugLog("[SignInOperation] Auth failure — purging adi.pb for fresh anisette provisioning")
+                    AnisetteProvider.recordCurrentServerFailure("\(error)")
                 }
                 await handler.handleSignInResult(.failure(error))
             }
@@ -162,10 +164,10 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         self.appleIDEmailAddress = appleID
 
         SideSignConfigManager.shared.applyConfigToDeveloperPortal()
-        
+
         let anisetteData = try await self.getAnisetteData()
         let handler = self.signInHandler
-        
+
         let xcodeVersion = await AnisetteConfigManager.shared.resolvedXcodeVersion()
 
         let (account, session) = try await AuthManager.shared.signIn(
@@ -180,12 +182,12 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
                 try await handler.verificationCode(for: request)
             }
         )
-        
+
         AuthManager.shared.adsid = session.dsid
         AuthManager.shared.xcodeToken = session.authToken
         AuthManager.shared.currentAppleID = appleID
         AuthManager.shared.password = password
-        
+
         return (account, session)
     }
 
@@ -346,7 +348,7 @@ private extension SignInOperation {
 
     private func fetchTeam(for account: ALTAccount, session: ALTAppleAPISession) async throws -> ALTTeam {
         self.verboseLog("[SignInOperation] fetchTeam: Requesting teams from Apple...")
-        let teams = try await DeveloperPortalProxy.shared.fetchTeams(for: account)
+        let teams = try await DeveloperPortalProxy.shared.fetchTeams(for: account, session: session)
         
         guard !teams.isEmpty else {
             throw DeveloperPortalError.noTeams

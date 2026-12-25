@@ -69,8 +69,9 @@ public actor AnisetteServersManager {
         let fileManager = FileManager.default
 
         // Migrate default menuAnisetteURL if still pointed to ani.sidestore.io
-        let currentURL = UserDefaults.standard.menuAnisetteURL
-        if currentURL.isEmpty || currentURL.contains("ani.sidestore.io") {
+        let storedURL = UserDefaults.standard.string(forKey: "menuAnisetteURL") ?? ""
+        let storedHost = URL(string: storedURL)?.host?.lowercased()
+        if storedURL.isEmpty || storedHost == "ani.sidestore.io" {
             UserDefaults.standard.menuAnisetteURL = AppConstants.Anisette.Servers.defaultServerURL
         }
 

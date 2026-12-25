@@ -12,6 +12,55 @@ import SideSign
 
 enum AnisetteProvider {
 
+    private actor OperationGate {
+        private var occupied = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func acquire() async {
+            if !occupied {
+                occupied = true
+                return
+            }
+            await withCheckedContinuation { continuation in
+                waiters.append(continuation)
+            }
+        }
+
+        func release() {
+            if let next = waiters.first {
+                waiters.removeFirst()
+                next.resume()
+            } else {
+                occupied = false
+            }
+        }
+    }
+
+    private static let operationGate = OperationGate()
+
+    @TaskLocal
+    private static var isExclusiveOperation = false
+
+    static func withExclusiveOperation<T: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        if isExclusiveOperation {
+            return try await operation()
+        }
+
+        await operationGate.acquire()
+        do {
+            let result = try await $isExclusiveOperation.withValue(true) {
+                try await operation()
+            }
+            await operationGate.release()
+            return result
+        } catch {
+            await operationGate.release()
+            throw error
+        }
+    }
+
     // MARK: - SideInstaller ADI library classification (exact)
 
     enum ADILibrary {
@@ -122,7 +171,8 @@ enum AnisetteProvider {
         static func record(_ address: String, error: String, now: Date = Date()) {
             let e = error.lowercased()
             // Only hold back real anisette-server faults
-            guard e.contains("anisette") || e.contains("timeout") || e.contains("502") || e.contains("503") else { return }
+            guard e.contains("anisette") || e.contains("timeout") || e.contains("timed out")
+                || e.contains("502") || e.contains("503") || e.contains("-80045") || e.contains("-80046") else { return }
             var failures = stored().filter { now.timeIntervalSince1970 - $0.value < window }
             failures[normalized(address)] = now.timeIntervalSince1970
             UserDefaults.standard.set(failures, forKey: key)
@@ -151,7 +201,7 @@ enum AnisetteProvider {
         // One-time purge so Mac ADI can create a fresh identity
         let migKey = "AnisetteMacADI.purgeAdi.identityConsistency.v1"
         if !UserDefaults.standard.bool(forKey: migKey) {
-            AnisetteConfigManager.shared.anisetteAdiBlob = nil
+            clearAnisetteIdentity()
             UserDefaults.standard.set(true, forKey: migKey)
             debugLog("[AnisetteProvider] Purged stored adi.pb for Mac ADI re-provision")
         }
@@ -193,9 +243,9 @@ enum AnisetteProvider {
         return (advertised, ua.isEmpty ? akdUA : ua)
     }
 
-    private static func fetchServerClientInfo(from serverURL: URL) async -> (clientInfo: String?, userAgent: String?) {
+    private static func fetchServerClientInfo(from serverURL: URL) async -> (clientInfo: String?, userAgent: String?, statusCode: Int?) {
         guard var components = URLComponents(url: serverURL, resolvingAgainstBaseURL: false) else {
-            return (nil, nil)
+            return (nil, nil, nil)
         }
         var path = components.path
         while path.hasSuffix("/") { path.removeLast() }
@@ -204,7 +254,7 @@ enum AnisetteProvider {
         }
         components.path = path + "/v3/client_info"
         components.query = nil
-        guard let url = components.url else { return (nil, nil) }
+        guard let url = components.url else { return (nil, nil, nil) }
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -213,19 +263,22 @@ enum AnisetteProvider {
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return (nil, nil)
+            guard let http = response as? HTTPURLResponse else {
+                return (nil, nil, nil)
+            }
+            guard (200...299).contains(http.statusCode) else {
+                return (nil, nil, http.statusCode)
             }
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return (nil, nil)
+                return (nil, nil, http.statusCode)
             }
             let ci = json["client_info"] as? String
             let ua = json["user_agent"] as? String
             debugLog("[AnisetteProvider] Server client_info: \(ci ?? "nil"), ua: \(ua ?? "nil")")
-            return (ci, ua)
+            return (ci, ua, http.statusCode)
         } catch {
             debugLog("[AnisetteProvider] /v3/client_info failed: \(error)")
-            return (nil, nil)
+            return (nil, nil, nil)
         }
     }
 
@@ -282,78 +335,120 @@ enum AnisetteProvider {
             throw AnisetteError.noServersConfigured
         }
 
-        let startIndex = 0
-        let activeServer = ordered[startIndex]
         debugLog("[AnisetteProvider] Auto=\(isAutoEnabled) ordered=\(ordered.map { $0.host ?? $0.absoluteString })")
-
-        let advertised = await fetchServerClientInfo(from: activeServer)
-        let resolved = clientInfoToUse(advertisedClientInfo: advertised.clientInfo, advertisedUserAgent: advertised.userAgent)
-        debugLog("[AnisetteProvider] Using clientInfo=\(resolved.clientInfo) ua=\(resolved.userAgent) server=\(activeServer.absoluteString)")
-
         let provider = SideSign.AnisetteDataManager.shared
-        let existingBlob = AnisetteConfigManager.shared.anisetteAdiBlob.flatMap { Data(base64Encoded: $0) }
         let identifier = await AnisetteConfigManager.shared.resolveDeviceIdentifier()
-        var headers = await AnisetteConfigManager.shared.makeRequestHeaders()
-        if !resolved.clientInfo.isEmpty {
-            headers.clientInfo = resolved.clientInfo
-        }
-        if !resolved.userAgent.isEmpty {
-            headers.userAgent = resolved.userAgent
-        }
 
-        // SideSignHeaders.GrandSlam / AppleAuth only expose userAgent (not clientInfo).
-        // Client-info goes on the anisette headers + ALTAnisetteData below.
-        var gsConfig = await SideSignConfigManager.shared.loadConfig()
-        if !resolved.userAgent.isEmpty {
-            gsConfig.grandSlam.userAgent = resolved.userAgent
-            gsConfig.appleAuth.userAgent = resolved.userAgent
-        }
-        DeveloperPortal.shared.customHeaders = gsConfig
+        var existingBlob = AnisetteConfigManager.shared.anisetteAdiBlob.flatMap { Data(base64Encoded: $0) }
+        var lastError: Error?
+        var isFirstAttempt = true
 
-        let (anisetteData, newAdiBlob) = try await provider.fetchAnisetteDataWithFailover(
-            servers: isAutoEnabled ? ordered : [ordered[startIndex]],
-            startIndex: startIndex,
-            identifier: identifier,
-            existingAdiBlob: existingBlob,
-            headers: headers,
-            onError: { error in
-                let s = "\(error)"
-                let lower = s.lowercased()
-                RecentFailures.record(activeServer.absoluteString, error: s)
-                if lower.contains("-45061") || lower.contains("not provisioned") || lower.contains("-80045")
-                    || lower.contains("-80046") || lower.contains("503") || lower.contains("could not connect") {
-                    debugLog("[AnisetteProvider] ADI/auth error — purging adi.pb")
-                    AnisetteConfigManager.shared.anisetteAdiBlob = nil
+        for server in ordered {
+            do {
+                if !isFirstAttempt {
+                    // An adi.pb is provisioned for the preceding server's
+                    // identity. A failover must provision a fresh identity.
+                    existingBlob = nil
+                    clearAnisetteIdentity()
                 }
-                if let anisetteError = error as? SideSign.AnisetteError,
-                   case .outdatedV1Server(let serverURL, _) = anisetteError {
-                    if UserDefaults.standard.defaultServerURL == serverURL.absoluteString {
-                        return true
-                    }
-                    if let handler = handler {
-                        let shouldContinue = try await handler.warnOutdatedAnisetteServer()
-                        if shouldContinue {
-                            UserDefaults.standard.defaultServerURL = serverURL.absoluteString
+                isFirstAttempt = false
+                let advertised = await fetchServerClientInfo(from: server)
+                let advertisedClientInfo = advertised.clientInfo?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isLegacyServer = advertised.statusCode.map { [404, 405, 501].contains($0) } ?? false
+                guard isLegacyServer || (advertisedClientInfo?.isEmpty == false) else {
+                    let error = SideSign.AnisetteError.badServerResponse(
+                        statusCode: -1,
+                        payload: "Anisette server did not provide /v3/client_info"
+                    )
+                    let status = advertised.statusCode.map(String.init) ?? "network"
+                    RecentFailures.record(server.absoluteString, error: "anisette client_info unavailable (HTTP \(status))")
+                    lastError = error
+                    existingBlob = nil
+                    continue
+                }
+
+                if isLegacyServer {
+                    debugLog("[AnisetteProvider] Server \(server.absoluteString) has no v3 client-info; trying legacy v1")
+                    // Legacy v1 does not establish a server-scoped ADI
+                    // identity. Do not carry a previous v3 identity forward.
+                    existingBlob = nil
+                    clearAnisetteIdentity()
+                }
+                let resolved = clientInfoToUse(
+                    advertisedClientInfo: advertised.clientInfo,
+                    advertisedUserAgent: advertised.userAgent
+                )
+                debugLog("[AnisetteProvider] Using clientInfo=\(resolved.clientInfo) ua=\(resolved.userAgent) server=\(server.absoluteString)")
+
+                var headers = await AnisetteConfigManager.shared.makeRequestHeaders()
+                headers.clientInfo = resolved.clientInfo
+                headers.userAgent = resolved.userAgent
+
+                var gsConfig = await SideSignConfigManager.shared.loadConfig()
+                gsConfig.grandSlam.userAgent = resolved.userAgent
+                gsConfig.appleAuth.userAgent = resolved.userAgent
+                DeveloperPortal.shared.customHeaders = gsConfig
+
+                let (anisetteData, newAdiBlob) = try await provider.fetchAnisetteData(
+                    mode: .remote(server: server),
+                    identifier: identifier,
+                    existingAdiBlob: existingBlob,
+                    headers: headers,
+                    onError: { error in
+                        let message = "\(error)"
+                        RecentFailures.record(server.absoluteString, error: message)
+                        let lower = message.lowercased()
+                        if lower.contains("-45061") || lower.contains("not provisioned") || lower.contains("-80045")
+                            || lower.contains("-80046") || lower.contains("503") || lower.contains("could not connect") {
+                            debugLog("[AnisetteProvider] ADI/auth error — purging adi.pb and remote cache")
+                            clearAnisetteIdentity()
                         }
-                        return shouldContinue
+                        return false
+                    }
+                )
+
+                if let freshBlob = newAdiBlob {
+                    AnisetteConfigManager.shared.anisetteAdiBlob = freshBlob.base64EncodedString()
+                }
+                UserDefaults.standard.menuAnisetteURL = server.absoluteString
+                RecentFailures.clear(server.absoluteString)
+                debugLog("[AnisetteProvider] Successfully fetched Anisette data from \(server.absoluteString)")
+
+                var data = anisetteData
+                data.clientInfo = resolved.clientInfo
+                data.userAgent = resolved.userAgent
+                return data
+            } catch {
+                lastError = error
+                existingBlob = nil
+                AnisetteDataManager.shared.clearCache()
+
+                if let anisetteError = error as? SideSign.AnisetteError,
+                   case .outdatedV1Server(let serverURL, _) = anisetteError,
+                   let handler = handler {
+                    let shouldContinue = try await handler.warnOutdatedAnisetteServer()
+                    if shouldContinue {
+                        UserDefaults.standard.defaultServerURL = serverURL.absoluteString
+                    } else {
+                        throw error
                     }
                 }
-                return false
-            },
-            onSuccess: { successfulServer in
-                UserDefaults.standard.menuAnisetteURL = successfulServer.absoluteString
-                RecentFailures.clear(successfulServer.absoluteString)
-                debugLog("[AnisetteProvider] Successfully fetched Anisette data from \(successfulServer.absoluteString)")
+                debugLog("[AnisetteProvider] Server \(server.absoluteString) failed: \(error)")
             }
-        )
-
-        if let freshBlob = newAdiBlob {
-            AnisetteConfigManager.shared.anisetteAdiBlob = freshBlob.base64EncodedString()
         }
 
-        var data = anisetteData
-        data.clientInfo = resolved.clientInfo
-        data.userAgent = resolved.userAgent
-        return data
+        throw lastError ?? AnisetteError.allServersFailed
+    }
+
+    private static func clearAnisetteIdentity() {
+        AnisetteConfigManager.shared.anisetteAdiBlob = nil
+        AnisetteDataManager.shared.clearCache()
+    }
+
+    static func recordCurrentServerFailure(_ error: String) {
+        let server = UserDefaults.standard.menuAnisetteURL
+        guard !server.isEmpty else { return }
+        RecentFailures.record(server, error: error)
+        clearAnisetteIdentity()
     }
 }
