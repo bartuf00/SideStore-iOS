@@ -232,6 +232,9 @@ enum AnisetteProvider {
         let currentMac = macClientInfo
         let currentMacUA = macUserAgent
         let akdUA = "akd/1.0 CFNetwork/808.1.4"
+        // Apple currently rejects the newer `macOS;` spelling at GrandSlam
+        // with HTTP 503. Normalize server-advertised modern Mac identities too.
+        let appleCompatibleAdvertised = advertised.replacingOccurrences(of: "macOS;", with: "Mac OS X;")
         // Stock anisette-v3 / omnisette clients = Android ADI → Windows
         let stock = advertised.hasPrefix("<MacBookPro13,2> <macOS;13.1;22C65>")
             || advertised.hasPrefix("<MacBookPro15,1> <Mac OS X;10.15.2;19C57>")
@@ -243,7 +246,7 @@ enum AnisetteProvider {
             return (currentMac, currentMacUA)
         }
         let ua = (advertisedUserAgent ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return (advertised, ua.isEmpty ? akdUA : ua)
+        return (appleCompatibleAdvertised, ua.isEmpty ? akdUA : ua)
     }
 
     private static func fetchServerClientInfo(from serverURL: URL) async -> (clientInfo: String?, userAgent: String?, statusCode: Int?) {
