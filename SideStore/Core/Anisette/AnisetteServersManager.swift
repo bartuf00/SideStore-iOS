@@ -283,7 +283,8 @@ public actor AnisetteServersManager {
             inMemoryServersCache = nil
             let sourceURL = UserDefaults.standard.menuAnisetteList.isEmpty ? AnisetteServersManager.defaultSource : UserDefaults.standard.menuAnisetteList
             let remoteServers = try await fetchRemoteServers(serverSource: sourceURL)
-            let rawItems = remoteServers.map { AnisetteServerItem(name: $0.name, address: $0.address, isHidden: false) }
+            let rawItems = Self.addingBuiltInServers(to: remoteServers)
+                .map { AnisetteServerItem(name: $0.name, address: $0.address, isHidden: false) }
             saveLocalServers(rawItems)
             return rawItems
         }
@@ -376,7 +377,9 @@ public actor AnisetteServersManager {
 
         let sourceURL = sourceURLString ?? (UserDefaults.standard.menuAnisetteList.isEmpty ? AnisetteServersManager.defaultSource : UserDefaults.standard.menuAnisetteList)
 
-        let remoteServers = try await fetchRemoteServers(serverSource: sourceURL)
+        let remoteServers = Self.addingBuiltInServers(
+            to: try await fetchRemoteServers(serverSource: sourceURL)
+        )
         let localItems = loadLocalServers()
 
         var mergedItems: [AnisetteServerItem] = []
@@ -399,6 +402,25 @@ public actor AnisetteServersManager {
 
         saveLocalServers(mergedItems)
         return mergedItems
+    }
+
+    /// Keep fork-provided recommended servers selectable even when the remote
+    /// catalog does not list them. The catalog remains authoritative for all
+    /// other entries and their names.
+    private static func addingBuiltInServers(to servers: [Server]) -> [Server] {
+        var merged = servers
+        let existingAddresses = Set(
+            merged.map { $0.address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        )
+
+        for builtIn in defaultInitialServers {
+            let address = builtIn.address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !existingAddresses.contains(address) {
+                merged.append(Server(name: builtIn.name, address: builtIn.address))
+            }
+        }
+
+        return merged
     }
 
     // MARK: - Triggered Syncs
