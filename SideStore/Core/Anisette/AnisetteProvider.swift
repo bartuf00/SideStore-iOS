@@ -83,8 +83,8 @@ enum AnisetteProvider {
     // Apple currently returns HTTP 503 when GrandSlam receives the `macOS;`
     // spelling in X-Mme-Client-Info. Keep the legacy `Mac OS X;` spelling
     // until Apple accepts the newer form again.
-    static let macClientInfo = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-    static let macUserAgent  = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
+    static let macClientInfo = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    static let macUserAgent  = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
 
     /// SideInstaller `AnisetteServer.fallback`
     static let fallbackServerURL = "https://new.ani.sidestore.io"
@@ -202,7 +202,7 @@ enum AnisetteProvider {
         }
 
         // One-time purge so Mac ADI can create a fresh identity
-        let migKey = "AnisetteMacADI.purgeAdi.identityConsistency.v1"
+        let migKey = "AnisetteMacADI.purgeAdi.identityConsistency.v2"
         if !UserDefaults.standard.bool(forKey: migKey) {
             clearAnisetteIdentity()
             UserDefaults.standard.set(true, forKey: migKey)
@@ -243,6 +243,9 @@ enum AnisetteProvider {
         }
         // mac_version < (10, 13) — servers name 10.12.6
         if advertised.contains("10.12") || advertised.contains("Mac OS X;10.11") || advertised.contains("Mac OS X;10.10") {
+            return (currentMac, currentMacUA)
+        }
+        if advertised.hasPrefix("<Mac") {
             return (currentMac, currentMacUA)
         }
         let ua = (advertisedUserAgent ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

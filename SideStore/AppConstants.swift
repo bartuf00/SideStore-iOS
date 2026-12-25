@@ -126,8 +126,8 @@ public enum AppConstants {
             // Apple currently returns HTTP 503 when GrandSlam receives the
             // `macOS;` spelling in X-Mme-Client-Info. Keep the legacy `Mac OS X;`
             // spelling until Apple accepts the newer form again.
-            public static let macClientInfo = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-            public static let macUserAgent  = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
+            public static let macClientInfo = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+            public static let macUserAgent  = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
         }
 
         public static let remoteCacheDuration     = Constants.Anisette.remoteCacheDuration
