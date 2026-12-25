@@ -398,35 +398,54 @@ enum AnisetteProvider {
                 gsConfig.appleAuth.userAgent = resolved.userAgent
                 DeveloperPortal.shared.customHeaders = gsConfig
 
-                let (anisetteData, newAdiBlob) = try await provider.fetchAnisetteData(
-                    mode: .remote(server: server),
-                    identifier: identifier,
-                    existingAdiBlob: existingBlob,
-                    headers: headers,
-                    onError: { error in
-                        let message = "\(error)"
-                        RecentFailures.record(server.absoluteString, error: message)
-                        let lower = message.lowercased()
-                        if lower.contains("-45061") || lower.contains("not provisioned") || lower.contains("-80045")
-                            || lower.contains("-80046") || lower.contains("503") || lower.contains("could not connect") {
-                            debugLog("[AnisetteProvider] ADI/auth error — purging adi.pb and remote cache")
-                            clearAnisetteIdentity()
+                var retriedWithFreshIdentity = false
+                while true {
+                    let attemptedBlob = existingBlob
+                    do {
+                        let (anisetteData, newAdiBlob) = try await provider.fetchAnisetteData(
+                            mode: .remote(server: server),
+                            identifier: identifier,
+                            existingAdiBlob: attemptedBlob,
+                            headers: headers,
+                            onError: { error in
+                                let message = "\(error)"
+                                RecentFailures.record(server.absoluteString, error: message)
+                                let lower = message.lowercased()
+                                if lower.contains("-45061") || lower.contains("not provisioned") || lower.contains("-80045")
+                                    || lower.contains("-80046") || lower.contains("503") || lower.contains("could not connect") {
+                                    debugLog("[AnisetteProvider] ADI/auth error — purging adi.pb and remote cache")
+                                    clearAnisetteIdentity()
+                                }
+                                return false
+                            }
+                        )
+
+                        if let freshBlob = newAdiBlob {
+                            AnisetteConfigManager.shared.anisetteAdiBlob = freshBlob.base64EncodedString()
                         }
-                        return false
+                        UserDefaults.standard.menuAnisetteURL = server.absoluteString
+                        RecentFailures.clear(server.absoluteString)
+                        debugLog("[AnisetteProvider] Successfully fetched Anisette data from \(server.absoluteString)")
+
+                        var data = anisetteData
+                        data.clientInfo = resolved.clientInfo
+                        data.userAgent = resolved.userAgent
+                        return data
+                    } catch {
+                        let lower = "\(error)".lowercased()
+                        let staleIdentity = attemptedBlob?.isEmpty == false
+                            && (lower.contains("-45061") || lower.contains("not provisioned")
+                                || lower.contains("-80045") || lower.contains("-80046"))
+                        guard staleIdentity && !retriedWithFreshIdentity else {
+                            throw error
+                        }
+
+                        retriedWithFreshIdentity = true
+                        existingBlob = nil
+                        clearAnisetteIdentity()
+                        debugLog("[AnisetteProvider] Retrying \(server.absoluteString) with a fresh ADI identity")
                     }
-                )
-
-                if let freshBlob = newAdiBlob {
-                    AnisetteConfigManager.shared.anisetteAdiBlob = freshBlob.base64EncodedString()
                 }
-                UserDefaults.standard.menuAnisetteURL = server.absoluteString
-                RecentFailures.clear(server.absoluteString)
-                debugLog("[AnisetteProvider] Successfully fetched Anisette data from \(server.absoluteString)")
-
-                var data = anisetteData
-                data.clientInfo = resolved.clientInfo
-                data.userAgent = resolved.userAgent
-                return data
             } catch {
                 lastError = error
                 existingBlob = nil
