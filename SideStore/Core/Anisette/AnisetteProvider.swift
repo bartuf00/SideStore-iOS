@@ -80,7 +80,10 @@ enum AnisetteProvider {
     static let windowsADIHosts: Set<String> = ["win.ani.sidestore.io"]
 
     /// SideInstaller `MAC_CLIENT_INFO` (grandslam.rs) — current Mac, not server's 10.12.
-    static let macClientInfo = "<MacBookPro18,3> <macOS;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+    // Apple currently returns HTTP 503 when GrandSlam receives the `macOS;`
+    // spelling in X-Mme-Client-Info. Keep the legacy `Mac OS X;` spelling
+    // until Apple accepts the newer form again.
+    static let macClientInfo = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
     static let macUserAgent  = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
 
     /// SideInstaller `AnisetteServer.fallback`
