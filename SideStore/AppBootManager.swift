@@ -8,6 +8,7 @@
 
 import Foundation
 import UIKit
+import SideSign
 import Minimuxer
 import MinimuxerCommon
 
