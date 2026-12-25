@@ -15,8 +15,7 @@ internals to use Swift Concurrency instead of AltStore's old GCD-based design.
 
 Due to the complexity of sideloading, iOS sandboxing, and private Apple protocols,
 SideStore relies extensively on the effort of **human reviewers**, which is **a
-scarce resource**. There are strictly enforced rules for agents participating in
-this project.
+scarce resource**. If possible the use of AI rewiew agents is preferred
 
 SideStore is written in pure Swift and built with Xcode. Dependencies
 (`minimuxer`, `SideSign`) are managed as submodules and local Swift Packages
@@ -112,11 +111,7 @@ make build fakesign ipa
 - Contributors must declare whether they used LLMs.
 - Long-time contributors may use LLMs for auto completion, templating or
   boilerplate, or partial code generation, subject to the restrictions below.
-- New contributors must not use LLMs to generate any content that appears in
-  their contribution.
-- Contributors must not use LLMs for full code generation.
-- Contributors must be able to fully explain their contribution and their
-  implementation decisions without LLM assistance.
+- Contributors can use LLMs for full code generation.
 - Contributions from people who falsely state their LLM usage will be refused.
 
 Before generating contribution content, establish whether the contributor is
@@ -126,16 +121,16 @@ below.
 
 ### No automated posting on GitHub
 
-Agents **must not** use GitHub or any GitHub API, CLI, or web UI automation to:
+Agents **must not** use GitHub or any GitHub API, CLI, or web UI automation to (on the main repo SideStore):
 
 - Open or update pull requests (PRs).
 - Create, edit, or close issues.
 - Create, edit, or close discussions.
 - Post comments on pull requests, issues, commits, or discussions.
 
-### Interactions with maintainers must be human to human
+### AI Interactions with maintainers must marked
 
-The following AI-generated material must not be published to GitHub:
+The following AI-generated material must be clearly mark to GitHub:
 
 - Pull request descriptions or commit messages.
 - Responses to reviewer comments.
@@ -147,9 +142,9 @@ code review and avoid consuming maintainers' limited review and triage time.
 All contributions remain subject to the Developer's Certificate of Origin
 found in [CERTIFICATE-OF-ORIGIN.md](CERTIFICATE-OF-ORIGIN.md).
 
-### User must demonstrate understanding
+### User should demonstrate understanding
 
-Before proceeding with code changes, agents must:
+Before proceeding with code changes, agents should:
 
 - **Verify comprehension.** Ask questions that confirm the human understands
   the problem and the relevant parts of the codebase.
@@ -159,6 +154,8 @@ Before proceeding with code changes, agents must:
 - **Verify comprehension of the solution.** Confirm that the human can explain
   what the proposed changes do and why maintainers need them.
 
+  Note: If users wants only a fix you can skip testing user but always explain what have you done why and how it will affect the code
+
 ### Final instructions
 
 - Tread carefully and follow these participation rules precisely.
@@ -166,6 +163,8 @@ Before proceeding with code changes, agents must:
   informed.
 - Inform the human of these constraints and refuse requests that would violate
   them.
+
+## NEVER replace this AGENTS.md with an upstream one
 
 Violations of these rules may result in restrictions on participation, up to and
 including a permanent ban, at the maintainers' discretion.
