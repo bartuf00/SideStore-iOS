@@ -50,6 +50,12 @@ public actor AnisetteServersManager {
     private let lastDailySyncKey = "AnisetteServersManager.lastDailySyncTimestamp"
     private let lastDailySyncSuccessKey = "AnisetteServersManager.lastDailySyncSuccess"
     private let lastFailureSyncKey = "AnisetteServersManager.lastFailureSyncTimestamp"
+    private static let customServersDefaultsKey = "customAnisetteServers"
+
+    private struct StoredCustomServer: Codable {
+        let name: String
+        let address: String
+    }
 
     private init() {}
 
@@ -110,8 +116,10 @@ public actor AnisetteServersManager {
             saveLocalServers(items)
         } else {
             // Ensure modern Windows servers are present in existing saved list
-            let existingAddresses = Set(items.map(\.address))
-            let missingDefaults = Self.defaultInitialServers.filter { !existingAddresses.contains($0.address) }
+            let existingAddresses = Set(items.map { Self.serverKey($0.address) })
+            let missingDefaults = Self.defaultInitialServers.filter {
+                !existingAddresses.contains(Self.serverKey($0.address))
+            }
             if !missingDefaults.isEmpty {
                 items.insert(contentsOf: missingDefaults, at: 0)
                 saveLocalServers(items)
@@ -136,7 +144,7 @@ public actor AnisetteServersManager {
 
         let active = items.filter { !$0.isHidden }.map(\.address)
         let currentURL = UserDefaults.standard.menuAnisetteURL
-        if !active.contains(currentURL), let first = active.first {
+        if !active.contains(where: { Self.serverKey($0) == Self.serverKey(currentURL) }), let first = active.first {
             UserDefaults.standard.menuAnisetteURL = first
         }
     }
@@ -283,7 +291,9 @@ public actor AnisetteServersManager {
             inMemoryServersCache = nil
             let sourceURL = UserDefaults.standard.menuAnisetteList.isEmpty ? AnisetteServersManager.defaultSource : UserDefaults.standard.menuAnisetteList
             let remoteServers = try await fetchRemoteServers(serverSource: sourceURL)
-            let rawItems = Self.addingBuiltInServers(to: remoteServers)
+            let rawItems = Self.addingBuiltInServers(
+                to: Self.addingSavedCustomServers(to: remoteServers)
+            )
                 .map { AnisetteServerItem(name: $0.name, address: $0.address, isHidden: false) }
             saveLocalServers(rawItems)
             return rawItems
@@ -378,7 +388,9 @@ public actor AnisetteServersManager {
         let sourceURL = sourceURLString ?? (UserDefaults.standard.menuAnisetteList.isEmpty ? AnisetteServersManager.defaultSource : UserDefaults.standard.menuAnisetteList)
 
         let remoteServers = Self.addingBuiltInServers(
-            to: try await fetchRemoteServers(serverSource: sourceURL)
+            to: Self.addingSavedCustomServers(
+                to: try await fetchRemoteServers(serverSource: sourceURL)
+            )
         )
         let localItems = loadLocalServers()
 
@@ -387,7 +399,9 @@ public actor AnisetteServersManager {
 
         // 1. Preserve local user preferences (ordering and hidden status) for existing servers
         for local in localItems {
-            if let remoteIndex = remainingRemote.firstIndex(where: { $0.address == local.address }) {
+            if let remoteIndex = remainingRemote.firstIndex(where: {
+                Self.serverKey($0.address) == Self.serverKey(local.address)
+            }) {
                 let remote = remainingRemote.remove(at: remoteIndex)
                 var updated = local
                 updated.name = remote.name
@@ -404,17 +418,46 @@ public actor AnisetteServersManager {
         return mergedItems
     }
 
+    private static func serverKey(_ address: String) -> String {
+        address
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    private static func addingSavedCustomServers(to servers: [Server]) -> [Server] {
+        guard let data = UserDefaults.standard.data(forKey: customServersDefaultsKey),
+              let saved = try? JSONDecoder().decode([StoredCustomServer].self, from: data)
+        else {
+            return servers
+        }
+
+        var merged = servers
+        var existingAddresses = Set(merged.map { serverKey($0.address) })
+
+        for custom in saved {
+            let addressKey = serverKey(custom.address)
+            guard !addressKey.isEmpty, !existingAddresses.contains(addressKey) else {
+                continue
+            }
+            merged.append(Server(name: custom.name, address: custom.address))
+            existingAddresses.insert(addressKey)
+        }
+
+        return merged
+    }
+
     /// Keep fork-provided recommended servers selectable even when the remote
     /// catalog does not list them. The catalog remains authoritative for all
     /// other entries and their names.
     private static func addingBuiltInServers(to servers: [Server]) -> [Server] {
         var merged = servers
         let existingAddresses = Set(
-            merged.map { $0.address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            merged.map { serverKey($0.address) }
         )
 
         for builtIn in defaultInitialServers {
-            let address = builtIn.address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let address = serverKey(builtIn.address)
             if !existingAddresses.contains(address) {
                 merged.append(Server(name: builtIn.name, address: builtIn.address))
             }
