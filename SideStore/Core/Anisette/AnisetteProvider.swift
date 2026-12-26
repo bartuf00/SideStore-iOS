@@ -322,6 +322,7 @@ enum AnisetteProvider {
         let pick = UserDefaults.standard.menuAnisetteURL.isEmpty
             ? fallbackServerURL
             : UserDefaults.standard.menuAnisetteURL
+        let preserveManualSelection = forceServerRotation && !isAutoEnabled
 
         // SideInstaller Auto ON → candidates(); OFF → only the pick, unless
         // GrandSlam recovery explicitly requests the same rotation ordering.
@@ -337,7 +338,9 @@ enum AnisetteProvider {
                 failing: RecentFailures.addresses()
             )
             // Auto mode tries the candidate list (rotation on for failover)
-            UserDefaults.standard.disableAnisetteRotation = false
+            if !preserveManualSelection {
+                UserDefaults.standard.disableAnisetteRotation = false
+            }
         } else {
             // Manual pick only — respect the server the user selected in Settings
             orderedStrings = [pick]
@@ -428,7 +431,9 @@ enum AnisetteProvider {
                         if let freshBlob = newAdiBlob {
                             AnisetteConfigManager.shared.anisetteAdiBlob = freshBlob.base64EncodedString()
                         }
-                        UserDefaults.standard.menuAnisetteURL = server.absoluteString
+                        if !preserveManualSelection {
+                            UserDefaults.standard.menuAnisetteURL = server.absoluteString
+                        }
                         RecentFailures.clear(server.absoluteString)
                         debugLog("[AnisetteProvider] Successfully fetched Anisette data from \(server.absoluteString)")
 

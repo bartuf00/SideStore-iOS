@@ -156,6 +156,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
                         recoveryAttempts += 1
                         self.debugLog("[SignInOperation] GrandSlam recovery attempt \(recoveryAttempts)/3")
                         AnisetteProvider.recordCurrentServerFailure("\(error)", rotateIdentifier: true)
+                        if self.isCancelled { throw OperationError.cancelled }
                         continue
                     }
                     if isGrandSlamEnvironmentMismatch {
