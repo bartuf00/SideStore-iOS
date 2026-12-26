@@ -17,6 +17,29 @@ struct SignInResult: Sendable {
     let session: ALTAppleAPISession
 }
 
+private final class ServerAttemptCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var server: String?
+
+    func reset() {
+        lock.lock()
+        defer { lock.unlock() }
+        server = nil
+    }
+
+    func set(_ server: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.server = server
+    }
+
+    func get() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return server
+    }
+}
+
 final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext, SignInResult>, @unchecked Sendable {
     
     private var appleIDEmailAddress: String?
@@ -30,6 +53,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
     let skipHowTos: Bool
     let certificateFlow: CertificateProvisioningFlow
     let deviceRegistrationFlow: DeviceRegistrationFlow
+    private let serverAttemptCapture = ServerAttemptCapture()
 
     init(
         context: StandaloneOperationContext,
@@ -65,7 +89,10 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
     private func getAnisetteData(forceServerRotation: Bool = false) async throws -> ALTAnisetteData {
         try await AnisetteProvider.fetch(
             handler: self.anisetteServerHandler,
-            forceServerRotation: forceServerRotation
+            forceServerRotation: forceServerRotation,
+            onServerAttempt: { [serverAttemptCapture] server in
+                serverAttemptCapture.set(server)
+            }
         )
     }
     
@@ -155,12 +182,20 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
                     if isGrandSlamEnvironmentMismatch && recoveryAttempts < 3 {
                         recoveryAttempts += 1
                         self.debugLog("[SignInOperation] GrandSlam recovery attempt \(recoveryAttempts)/3")
-                        AnisetteProvider.recordCurrentServerFailure("\(error)", rotateIdentifier: true)
+                        AnisetteProvider.recordCurrentServerFailure(
+                            "\(error)",
+                            server: self.serverAttemptCapture.get(),
+                            rotateIdentifier: true
+                        )
                         if self.isCancelled { throw OperationError.cancelled }
                         continue
                     }
                     if isGrandSlamEnvironmentMismatch {
-                        AnisetteProvider.recordCurrentServerFailure("\(error)", rotateIdentifier: true)
+                        AnisetteProvider.recordCurrentServerFailure(
+                            "\(error)",
+                            server: self.serverAttemptCapture.get(),
+                            rotateIdentifier: true
+                        )
                         self.debugLog("[SignInOperation] GrandSlam recovery bound exhausted after 3 attempts")
                     }
 
@@ -177,7 +212,10 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
                         || errorString.contains("503")
                         || errorString.contains("this action cannot be completed") {
                         self.debugLog("[SignInOperation] Auth failure — purging adi.pb for fresh anisette provisioning")
-                        AnisetteProvider.recordCurrentServerFailure("\(error)")
+                        AnisetteProvider.recordCurrentServerFailure(
+                            "\(error)",
+                            server: self.serverAttemptCapture.get()
+                        )
                     }
                     await handler.handleSignInResult(.failure(error))
                     continue credentialLoop
@@ -192,6 +230,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         forceServerRotation: Bool = false
     ) async throws -> (ALTAccount, ALTAppleAPISession) {
         self.appleIDEmailAddress = appleID
+        self.serverAttemptCapture.reset()
 
         SideSignConfigManager.shared.applyConfigToDeveloperPortal()
 

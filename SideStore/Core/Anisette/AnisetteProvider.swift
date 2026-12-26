@@ -12,23 +12,6 @@ import SideSign
 
 enum AnisetteProvider {
 
-    private final class ServerAttemptState: @unchecked Sendable {
-        private let lock = NSLock()
-        private var address: String?
-
-        func set(_ address: String) {
-            lock.lock()
-            defer { lock.unlock() }
-            self.address = address
-        }
-
-        func get() -> String? {
-            lock.lock()
-            defer { lock.unlock() }
-            return address
-        }
-    }
-
     private actor OperationGate {
         private var occupied = false
         private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -54,7 +37,6 @@ enum AnisetteProvider {
     }
 
     private static let operationGate = OperationGate()
-    private static let serverAttemptState = ServerAttemptState()
 
     @TaskLocal
     private static var isExclusiveOperation = false
@@ -213,7 +195,11 @@ enum AnisetteProvider {
 
     // MARK: - Fetch
 
-    static func fetch(handler: AnisetteServerHandler? = nil, forceServerRotation: Bool = false) async throws -> ALTAnisetteData {
+    static func fetch(
+        handler: AnisetteServerHandler? = nil,
+        forceServerRotation: Bool = false,
+        onServerAttempt: (@Sendable (String) -> Void)? = nil
+    ) async throws -> ALTAnisetteData {
         // SideInstaller post-install parity for SideStore: ODA always off
         if UserDefaults.standard.useOnDeviceAnisette {
             debugLog("[AnisetteProvider] On-device anisette forced off (SideInstaller 1.6.1)")
@@ -238,7 +224,11 @@ enum AnisetteProvider {
         }
 
         debugLog("[AnisetteProvider] Fetching anisette (SideInstaller Auto=\(isAutoEnabled))...")
-        return try await fetchRemote(handler: handler, forceServerRotation: forceServerRotation)
+        return try await fetchRemote(
+            handler: handler,
+            forceServerRotation: forceServerRotation,
+            onServerAttempt: onServerAttempt
+        )
     }
 
     /// Always report SideInstaller current Mac (not server's macOS 10.12).
@@ -310,7 +300,11 @@ enum AnisetteProvider {
         }
     }
 
-    private static func fetchRemote(handler: AnisetteServerHandler? = nil, forceServerRotation: Bool = false) async throws -> ALTAnisetteData {
+    private static func fetchRemote(
+        handler: AnisetteServerHandler? = nil,
+        forceServerRotation: Bool = false,
+        onServerAttempt: (@Sendable (String) -> Void)? = nil
+    ) async throws -> ALTAnisetteData {
         let items = await AnisetteServersManager.shared.loadLocalServers()
         var serverUrlStrings = items.filter { !$0.isHidden }.map(\.address)
         var serverNames: [String: String] = [:]
@@ -379,7 +373,7 @@ enum AnisetteProvider {
         var isFirstAttempt = true
 
         for server in ordered {
-            serverAttemptState.set(server.absoluteString)
+            onServerAttempt?(server.absoluteString)
             do {
                 if !isFirstAttempt {
                     // An adi.pb is provisioned for the preceding server's
@@ -505,9 +499,8 @@ enum AnisetteProvider {
         }
     }
 
-    static func recordCurrentServerFailure(_ error: String, rotateIdentifier: Bool = false) {
-        let server = serverAttemptState.get() ?? UserDefaults.standard.menuAnisetteURL
-        if !server.isEmpty {
+    static func recordCurrentServerFailure(_ error: String, server: String?, rotateIdentifier: Bool = false) {
+        if let server, !server.isEmpty {
             RecentFailures.record(server, error: error)
         }
         clearAnisetteIdentity(rotateIdentifier: rotateIdentifier)
