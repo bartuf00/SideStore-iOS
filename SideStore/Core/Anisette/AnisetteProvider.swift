@@ -12,6 +12,23 @@ import SideSign
 
 enum AnisetteProvider {
 
+    private final class ServerAttemptState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var address: String?
+
+        func set(_ address: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            self.address = address
+        }
+
+        func get() -> String? {
+            lock.lock()
+            defer { lock.unlock() }
+            return address
+        }
+    }
+
     private actor OperationGate {
         private var occupied = false
         private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -37,6 +54,7 @@ enum AnisetteProvider {
     }
 
     private static let operationGate = OperationGate()
+    private static let serverAttemptState = ServerAttemptState()
 
     @TaskLocal
     private static var isExclusiveOperation = false
@@ -361,6 +379,7 @@ enum AnisetteProvider {
         var isFirstAttempt = true
 
         for server in ordered {
+            serverAttemptState.set(server.absoluteString)
             do {
                 if !isFirstAttempt {
                     // An adi.pb is provisioned for the preceding server's
@@ -487,7 +506,7 @@ enum AnisetteProvider {
     }
 
     static func recordCurrentServerFailure(_ error: String, rotateIdentifier: Bool = false) {
-        let server = UserDefaults.standard.menuAnisetteURL
+        let server = serverAttemptState.get() ?? UserDefaults.standard.menuAnisetteURL
         if !server.isEmpty {
             RecentFailures.record(server, error: error)
         }
