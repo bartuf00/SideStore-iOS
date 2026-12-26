@@ -175,7 +175,8 @@ enum AnisetteProvider {
             let e = error.lowercased()
             // Only hold back real anisette-server faults
             guard e.contains("anisette") || e.contains("timeout") || e.contains("timed out")
-                || e.contains("502") || e.contains("503") || e.contains("-80045") || e.contains("-80046") else { return }
+                || e.contains("502") || e.contains("503") || e.contains("-80045") || e.contains("-80046")
+                || e.contains("-29004") || e.contains("environment mismatch") else { return }
             var failures = stored().filter { now.timeIntervalSince1970 - $0.value < window }
             failures[normalized(address)] = now.timeIntervalSince1970
             UserDefaults.standard.set(failures, forKey: key)
@@ -194,7 +195,7 @@ enum AnisetteProvider {
 
     // MARK: - Fetch
 
-    static func fetch(handler: AnisetteServerHandler? = nil) async throws -> ALTAnisetteData {
+    static func fetch(handler: AnisetteServerHandler? = nil, forceServerRotation: Bool = false) async throws -> ALTAnisetteData {
         // SideInstaller post-install parity for SideStore: ODA always off
         if UserDefaults.standard.useOnDeviceAnisette {
             debugLog("[AnisetteProvider] On-device anisette forced off (SideInstaller 1.6.1)")
@@ -219,7 +220,7 @@ enum AnisetteProvider {
         }
 
         debugLog("[AnisetteProvider] Fetching anisette (SideInstaller Auto=\(isAutoEnabled))...")
-        return try await fetchRemote(handler: handler)
+        return try await fetchRemote(handler: handler, forceServerRotation: forceServerRotation)
     }
 
     /// Always report SideInstaller current Mac (not server's macOS 10.12).
@@ -291,7 +292,7 @@ enum AnisetteProvider {
         }
     }
 
-    private static func fetchRemote(handler: AnisetteServerHandler? = nil) async throws -> ALTAnisetteData {
+    private static func fetchRemote(handler: AnisetteServerHandler? = nil, forceServerRotation: Bool = false) async throws -> ALTAnisetteData {
         let items = await AnisetteServersManager.shared.loadLocalServers()
         var serverUrlStrings = items.filter { !$0.isHidden }.map(\.address)
         var serverNames: [String: String] = [:]
@@ -322,9 +323,13 @@ enum AnisetteProvider {
             ? fallbackServerURL
             : UserDefaults.standard.menuAnisetteURL
 
-        // SideInstaller Auto ON → candidates(); OFF → only the pick
+        // SideInstaller Auto ON → candidates(); OFF → only the pick, unless
+        // GrandSlam recovery explicitly requests the same rotation ordering.
         let orderedStrings: [String]
-        if isAutoEnabled {
+        if isAutoEnabled || forceServerRotation {
+            if forceServerRotation {
+                debugLog("[AnisetteProvider] Forced recovery rotation active")
+            }
             orderedStrings = candidates(
                 pick: pick,
                 servers: serverUrlStrings,
@@ -468,15 +473,19 @@ enum AnisetteProvider {
         throw lastError ?? AnisetteError.allServersFailed
     }
 
-    private static func clearAnisetteIdentity() {
+    private static func clearAnisetteIdentity(rotateIdentifier: Bool = false) {
         AnisetteConfigManager.shared.anisetteAdiBlob = nil
         AnisetteDataManager.shared.clearCache()
+        if rotateIdentifier {
+            AnisetteConfigManager.shared.anisetteIdentifier = nil
+        }
     }
 
-    static func recordCurrentServerFailure(_ error: String) {
+    static func recordCurrentServerFailure(_ error: String, rotateIdentifier: Bool = false) {
         let server = UserDefaults.standard.menuAnisetteURL
-        guard !server.isEmpty else { return }
-        RecentFailures.record(server, error: error)
-        clearAnisetteIdentity()
+        if !server.isEmpty {
+            RecentFailures.record(server, error: error)
+        }
+        clearAnisetteIdentity(rotateIdentifier: rotateIdentifier)
     }
 }

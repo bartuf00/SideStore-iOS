@@ -62,8 +62,11 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         """)
     }
 
-    private func getAnisetteData() async throws -> ALTAnisetteData {
-        try await AnisetteProvider.fetch(handler: self.anisetteServerHandler)
+    private func getAnisetteData(forceServerRotation: Bool = false) async throws -> ALTAnisetteData {
+        try await AnisetteProvider.fetch(
+            handler: self.anisetteServerHandler,
+            forceServerRotation: forceServerRotation
+        )
     }
     
     // Main Pipeline Execution
@@ -125,47 +128,73 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         self.verboseLog("[SignInOperation] authenticationLoop: Requesting credentials...")
         let handler = self.signInHandler
         
-        while true {
+        credentialLoop: while true {
             let (appleID, password) = try await handler.credentials()
             if self.isCancelled { throw OperationError.cancelled }
 
-            do {
-                let (account, session) = try await self.signIn(appleID: appleID, password: password)
-                self.debugLog("[SignInOperation] authenticationLoop: signIn succeeded.")
-                
-                await handler.handleSignInResult(.success((account, session)))
-                
-                self.requiresPostAuthFlow = true
-                return (account, session)
-            } catch {
-                self.debugLog("[SignInOperation] authenticationLoop: Attempt failed with error: \(error)")
-                // Purge a desynchronized adi.pb on anisette/auth failures so the
-                // next attempt provisions a fresh identity matching client-info.
-                let errorString = "\(error)".lowercased()
-                if errorString.contains("-80045")
-                    || errorString.contains("-45061")
-                    || errorString.contains("-22421")
-                    || errorString.contains("-90010")
-                    || errorString.contains("could not connect to icloud")
-                    || errorString.contains("invalid anisette")
-                    || errorString.contains("429")
-                    || errorString.contains("too many requests")
-                    || errorString.contains("503")
-                    || errorString.contains("this action cannot be completed") {
-                    self.debugLog("[SignInOperation] Auth failure — purging adi.pb for fresh anisette provisioning")
-                    AnisetteProvider.recordCurrentServerFailure("\(error)")
+            var recoveryAttempts = 0
+            while true {
+                do {
+                    let (account, session) = try await self.signIn(
+                        appleID: appleID,
+                        password: password,
+                        forceServerRotation: recoveryAttempts > 0
+                    )
+                    self.debugLog("[SignInOperation] authenticationLoop: signIn succeeded.")
+
+                    await handler.handleSignInResult(.success((account, session)))
+
+                    self.requiresPostAuthFlow = true
+                    return (account, session)
+                } catch {
+                    self.debugLog("[SignInOperation] authenticationLoop: Attempt failed with error: \(error)")
+                    let errorString = "\(error)".lowercased()
+                    let isGrandSlamEnvironmentMismatch = errorString.contains("-29004")
+                        || errorString.contains("environment mismatch")
+
+                    if isGrandSlamEnvironmentMismatch && recoveryAttempts < 3 {
+                        recoveryAttempts += 1
+                        self.debugLog("[SignInOperation] GrandSlam recovery attempt \(recoveryAttempts)/3")
+                        AnisetteProvider.recordCurrentServerFailure("\(error)", rotateIdentifier: true)
+                        continue
+                    }
+                    if isGrandSlamEnvironmentMismatch {
+                        AnisetteProvider.recordCurrentServerFailure("\(error)", rotateIdentifier: true)
+                        self.debugLog("[SignInOperation] GrandSlam recovery bound exhausted after 3 attempts")
+                    }
+
+                    // Purge a desynchronized adi.pb on anisette/auth failures so the
+                    // next attempt provisions a fresh identity matching client-info.
+                    if errorString.contains("-80045")
+                        || errorString.contains("-45061")
+                        || errorString.contains("-22421")
+                        || errorString.contains("-90010")
+                        || errorString.contains("could not connect to icloud")
+                        || errorString.contains("invalid anisette")
+                        || errorString.contains("429")
+                        || errorString.contains("too many requests")
+                        || errorString.contains("503")
+                        || errorString.contains("this action cannot be completed") {
+                        self.debugLog("[SignInOperation] Auth failure — purging adi.pb for fresh anisette provisioning")
+                        AnisetteProvider.recordCurrentServerFailure("\(error)")
+                    }
+                    await handler.handleSignInResult(.failure(error))
+                    continue credentialLoop
                 }
-                await handler.handleSignInResult(.failure(error))
             }
         }
     }
     
-    private func signIn(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
+    private func signIn(
+        appleID: String,
+        password: String,
+        forceServerRotation: Bool = false
+    ) async throws -> (ALTAccount, ALTAppleAPISession) {
         self.appleIDEmailAddress = appleID
 
         SideSignConfigManager.shared.applyConfigToDeveloperPortal()
 
-        let anisetteData = try await self.getAnisetteData()
+        let anisetteData = try await self.getAnisetteData(forceServerRotation: forceServerRotation)
         let handler = self.signInHandler
 
         let xcodeVersion = await AnisetteConfigManager.shared.resolvedXcodeVersion()
